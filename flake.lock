@@ -5,11 +5,11 @@
       "locked": {
         "narHash": "sha256-pAy0JitlmZBMlr5pWF4tB4NheowD0cNuNFJIEYSMQ1Y=",
         "type": "file",
-        "url": "https://proxy.gitwarp.top/https://github.com/adoyle-h/bash-completor/releases/download/v0.2.0/bash-completor"
+        "url": "https://gh-proxy.org/https://github.com/adoyle-h/bash-completor/releases/download/v0.2.0/bash-completor"
       },
       "original": {
         "type": "file",
-        "url": "https://proxy.gitwarp.top/https://github.com/adoyle-h/bash-completor/releases/download/v0.2.0/bash-completor"
+        "url": "https://gh-proxy.org/https://github.com/adoyle-h/bash-completor/releases/download/v0.2.0/bash-completor"
       }
     },
     "flake-utils": {
@@ -17,22 +17,22 @@
         "systems": "systems"
       },
       "locked": {
-        "lastModified": 1731533236,
-        "narHash": "sha256-l0KFg5HjrsfsO/JpG+r7fRrqm12kzFHyUHqHCVpMMbI=",
+        "lastModified": 1794427683,
+        "narHash": "sha256-o7ey9gEilsxaifqJWnBDlYSKbNWYQYtKwDyXeZU2kaU=",
         "type": "tarball",
-        "url": "https://proxy.gitwarp.top/https://github.com/numtide/flake-utils/archive/refs/heads/master.zip"
+        "url": "https://gh-proxy.org/https://github.com/numtide/flake-utils/archive/refs/heads/master.zip"
       },
       "original": {
         "type": "tarball",
-        "url": "https://proxy.gitwarp.top/https://github.com/numtide/flake-utils/archive/refs/heads/master.zip"
+        "url": "https://gh-proxy.org/https://github.com/numtide/flake-utils/archive/refs/heads/master.zip"
       }
     },
     "nixpkgs": {
       "locked": {
-        "lastModified": 1784555310,
-        "narHash": "sha256-/FCliTPgiuV1owejZFNx3Ch9irdvkOfOFl+HHZ+DrtM=",
+        "lastModified": 1795371335,
+        "narHash": "sha256-oa2P5WZer1A4wuhatl92JyHHEjrrOdIyuvTuI5LUi9Q=",
         "ref": "nixpkgs-unstable",
-        "rev": "421eebfd0ec7bccd4abe826ce62d7e6e83129493",
+        "rev": "619c39f6eac5d1ed6b8f073a9414baf7034b2356",
         "shallow": true,
         "type": "git",
         "url": "https://mirrors.nju.edu.cn/git/nixpkgs.git"
@@ -53,11 +53,11 @@
     },
     "systems": {
       "locked": {
-        "lastModified": 1681028828,
-        "narHash": "sha256-Vy1rq5AaRuLzOxct8nz4T6wlgyUR7zLU309k9mBC768=",
+        "lastModified": 1791244623,
+        "narHash": "sha256-uuanbkFk8a313Zfrxdcz8Us/yQtaxNnKJtX8v0ZPpd8=",
         "owner": "nix-systems",
         "repo": "default",
-        "rev": "da67096a3b9bf56a91d16901293e51ba5b49a27e",
+        "rev": "d36eeed142f88b5a636f2e3856a53c61654cf29b",
         "type": "github"
       },
       "original": {

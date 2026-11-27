@@ -5,10 +5,10 @@
         #nixpkgs.url = "github:NixOS/nixpkgs";
         nixpkgs.url = "git+https://mirrors.nju.edu.cn/git/nixpkgs.git?ref=nixpkgs-unstable&shallow=1";
         #flake-utils.url = "github:numtide/flake-utils";
-        flake-utils.url = "https://proxy.gitwarp.top/https://github.com/numtide/flake-utils/archive/refs/heads/master.zip";
+        flake-utils.url = "https://gh-proxy.org/https://github.com/numtide/flake-utils/archive/refs/heads/master.zip";
 
         bash-completor = {
-            url = "https://proxy.gitwarp.top/https://github.com/adoyle-h/bash-completor/releases/download/v0.2.0/bash-completor";
+            url = "https://gh-proxy.org/https://github.com/adoyle-h/bash-completor/releases/download/v0.2.0/bash-completor";
             flake = false;
         };
     };
