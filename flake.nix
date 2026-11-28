@@ -33,8 +33,8 @@
                 srcPath = ./.;
             in
             {
-                packages = {
-                    default = pkgs.stdenv.mkDerivation {
+                packages = rec {
+                    clericum = pkgs.stdenv.mkDerivation {
                         pname = name;
                         version = version;
                         src = srcPath;
@@ -101,6 +101,7 @@
                             mainProgram = name + "_cli";
                         };
                     };
+                    default = clericum;
                 };
 
                 devShells.default = pkgs.mkShell {
