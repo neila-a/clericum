@@ -36,7 +36,12 @@
  */
 
 #include <KAboutData>
-#include "commandparser.h"
+#include <KLocalizedString>
+#include <QCoreApplication>
+#include <QList>
+
+import CommandHandler;
+import CommandParser;
 
  /**
   * @brief 主函数
@@ -67,56 +72,44 @@ int main(int argc, char* argv[]) {
     );
     KAboutData::setApplicationData(aboutData);
 
-    CommandParser parser;
-    aboutData.setupCommandLine(&parser);
-
-    CommandHandler handler;
-#define executor(command) [&handler](QStringList arguments){ return handler.execute##command; }
-    parser
-
+#define executor(command) [](QStringList arguments) { return command; }
+    const QList<CommandSpec> specs = {
         // store 相关命令
-        .registerCommand(
-            { "store", "create" },
+        { { "store", "create" },
             { i18n("path") },
             i18n("Create a new store"),
-            executor(Create(arguments[0]))
-        )
-        .registerCommand(
-            { "store", "load" },
+            executor(CommandHandler().executeCreate(arguments[0])) },
+        { { "store", "load" },
             { i18n("store"), i18n("path") },
             i18n("Mount a store to path"),
-            executor(Load(arguments[0], arguments[1]))
-        )
-        .registerCommand(
-            { "store", "unload" },
+            executor(CommandHandler().executeLoad(arguments[0], arguments[1])) },
+        { { "store", "unload" },
             { i18n("path") },
             i18n("Unmount a filesystem"),
-            executor(Unload(arguments[0]))
-        )
+            executor(CommandHandler().executeUnload(arguments[0])) },
 
         // backup 相关命令
-        .registerCommand(
-            { "backup", "create" },
+        { { "backup", "create" },
             { i18n("path"), i18n("name") },
             i18n("Create backup of file"),
-            executor(Backup(arguments[0], arguments[1]))
-        )
-        .registerCommand(
-            { "backup", "remove" },
+            executor(CommandHandler().executeBackup(arguments[0], arguments[1])) },
+        { { "backup", "remove" },
             { i18n("backup path") },
             i18n("Remove a backup"),
-            executor(BackupRemove(arguments[0]))
-        )
-        .registerCommand(
-            { "backup", "load" },
+            executor(CommandHandler().executeBackupRemove(arguments[0])) },
+        { { "backup", "load" },
             { i18n("backup path") },
             i18n("Load a backup file"),
-            executor(BackupLoad(arguments[0]))
-        )
-
-        ;
+            executor(CommandHandler().executeBackupLoad(arguments[0])) },
+    };
 #undef executor
 
+    CommandParser parser;
+    aboutData.setupCommandLine(&parser);
+    for (const CommandSpec& spec : specs) {
+        parser.registerCommand(spec.name, spec.arguments, spec.description,
+            spec.executorFunction);
+    }
     parser.setApplication(aboutData.shortDescription());
     return parser.process(app);
 }

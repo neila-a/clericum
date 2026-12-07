@@ -3,39 +3,73 @@
  * @brief CommandHandler 类实现
  */
 
-#include "commandhandler.h"
+module;
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QProcess>
+#include <QString>
+#include <QStringList>
 
-#include <algorithm>    // std::ranges::contains
-#include <ranges>       // C++20 范围库
+#include <KLocalizedString>
 
-CommandHandler::CommandHandler(QObject* parent)
-    : QObject{ parent } {
-}
+#include <expected>
+#include <ranges>
 
-CommandHandler::~CommandHandler() {
-}
+export module CommandHandler;
 
-CommandHandler::Result CommandHandler::executeCreate(const QString& path) {
+import ClericumFuse;
+import StoreManager;
+
+export using CommandResult = std::expected<QString, QString>;
+
+export struct MountInfo {
+    QString mountPath;
+    QString storePath;
+};
+
+export class CommandHandler {
+public:
+
+    CommandResult executeCreate(const QString& path);
+    CommandResult executeLoad(const QString& storePath, const QString& mountPath);
+    CommandResult executeUnload(const QString& mountPath);
+    CommandResult executeBackup(const QString& virtualPath, const QString& backupName);
+    CommandResult executeBackupLoad(const QString& backupFile);
+    CommandResult executeBackupRemove(const QString& backupFile);
+    bool isPathMounted(const QString& path) const;
+    MountInfo findMountPoint(const QString& path) const;
+
+private:
+    [[nodiscard]] static StoreManager storeManager(const QString& storePath) {
+        StoreManager manager;
+        manager.setStorePath(storePath);
+        return manager;
+    }
+
+    static QString extractFileName(const QString& virtualPath);
+    static QString extractSourceName(const QString& virtualPath);
+    static QString extractBackupNameFromVirtualPath(const QString& virtualPath);
+    static bool validatePath(const QString& path);
+};
+
+CommandResult CommandHandler::executeCreate(const QString& path) {
     if (!validatePath(path)) {
         return std::unexpected(i18n("Invalid path: path %1 contains invalid characters", path));
     }
 
-    const QFileInfo info(path);
-    if (info.exists()) {
+    if (QFileInfo::exists(path)) {
         return std::unexpected(i18n("Path %1 already exists", path));
     }
 
-    StoreManager manager;
-    manager.setStorePath(path);
-    if (!manager.create()) {
+    if (!storeManager(path).create()) {
         return std::unexpected(i18n("Failed to create store at %1", path));
     }
 
-    return Result(i18n("Store created at %1", path));
+    return CommandResult(i18n("Store created at %1", path));
 }
 
-CommandHandler::Result CommandHandler::executeLoad(const QString& storePath,
+CommandResult CommandHandler::executeLoad(const QString& storePath,
     const QString& mountPath) {
     // 检查挂载点是否已存在
     if (isPathMounted(mountPath)) {
@@ -49,176 +83,153 @@ CommandHandler::Result CommandHandler::executeLoad(const QString& storePath,
     }
 
     // 验证 store 是否有效
-    StoreManager manager;
-    manager.setStorePath(storePath);
-    if (!manager.isValidStore()) {
+    if (!storeManager(storePath).isValidStore()) {
         return std::unexpected(i18n("%1 is not a valid store", storePath));
     }
 
     // 创建挂载点目录
     QDir mountDir(mountPath);
-    if (!mountDir.exists()) {
-        if (!mountDir.mkpath(".")) {
-            return std::unexpected(i18n("Failed to create mount directory at %1", mountPath));
-        }
+    if (!mountDir.exists() && !mountDir.mkpath(".")) {
+        return std::unexpected(i18n("Failed to create mount directory at %1", mountPath));
     }
 
     // 创建 FUSE 实例
-    QSharedPointer<ClericumFuse> fuse(new ClericumFuse(this), &QObject::deleteLater);
-    fuse->setStorePath(storePath);
-    fuse->setMountPath(mountPath);
-
+    ClericumFuse fuse;
     // 连接信号
-    QObject::connect(fuse.data(), &ClericumFuse::errorOccurred, this,
-        [](const QString& error) {
-            warn(i18n("FUSE error: %1", error));
-        });
-
+    fuse.setErrorHandler([](const QString& error) {
+        warn(i18n("FUSE error: %1", error));
+    });
+    fuse.setStorePath(storePath);
+    fuse.setMountPath(mountPath);
     // 直接挂载
-    fuse->mount();
-
+    (void)fuse.mount();
     return std::unexpected(i18n("Unexpected situation: fuse->mount() didn't daemonize this program"));
 }
 
-CommandHandler::Result CommandHandler::executeUnload(const QString& mountPath) {
+CommandResult CommandHandler::executeUnload(const QString& mountPath) {
     // 使用 fusermount 卸载
     QProcess proc;
     proc.start("fusermount3", { "-u", mountPath });
     return proc.waitForFinished()
-        ? Result(QString())
-        : std::unexpected(QString(i18n("Failed to unload %1", mountPath)));
+        ? CommandResult(QString())
+        : std::unexpected(i18n("Failed to unload %1", mountPath));
 }
 
-CommandHandler::Result CommandHandler::executeBackup(const QString& virtualPath,
+CommandResult CommandHandler::executeBackup(const QString& virtualPath,
     const QString& backupName) {
     // 提取文件名
     const QString fileName = extractFileName(virtualPath);
 
     // 查找挂载点
-    MountInfo mountInfo = findMountPoint(virtualPath);
+    const MountInfo mountInfo = findMountPoint(virtualPath);
     if (mountInfo.mountPath.isEmpty()) {
         return std::unexpected(i18n("Path %1 is not in mounted filesystem", virtualPath));
     }
 
     // 检查备份名是否有效
-    if (backupName.isEmpty() || backupName.contains('/') ||
-        backupName.contains(separator) || backupName.startsWith('.')) {
+    if (backupName.isEmpty() || backupName.contains('/')
+        || backupName.contains(separator) || backupName.startsWith('.')) {
         return std::unexpected(i18n("Invalid backup name %1", backupName));
     }
 
+    // 检查本源文件是否存在
+    StoreManager manager = storeManager(mountInfo.storePath);
     // 解析本源文件名
     const QString sourceName = extractSourceName(fileName);
-
-    // 检查本源文件是否存在
-    StoreManager storeManager;
-    storeManager.setStorePath(mountInfo.storePath);
-    if (!storeManager.sourceExists(sourceName)) {
+    if (!manager.sourceExists(sourceName)) {
         return std::unexpected(i18n("Source file %1 not found", sourceName));
     }
 
     // 检查备份名是否已存在，如果存在就先删除（C++23 std::ranges::contains）
-    auto sourceInfo = storeManager.getSource(sourceName);
+    const SourceInfo sourceInfo = manager.getSource(sourceName);
     if (std::ranges::contains(sourceInfo.backups, backupName, &BackupInfo::name)) {
         warn(i18n("Backup %1 already exists", backupName));
         QFile::remove(QStringList({ sourceInfo.backupsPath, backupName }).join("/"));
     }
 
     // 创建备份
-    if (!storeManager.createBackup(sourceName, backupName)) {
+    if (!manager.createBackup(sourceName, backupName)) {
         return std::unexpected(i18n("Failed to create backup"));
     }
 
-    const QString msg = i18n("Backup %1 created for %2", backupName, sourceName);
-
-    return Result(msg);
+    return CommandResult(i18n("Backup %1 created for %2", backupName, sourceName));
 }
 
-CommandHandler::Result CommandHandler::executeBackupLoad(const QString& backupFile) {
+CommandResult CommandHandler::executeBackupLoad(const QString& backupFile) {
     // 提取文件名
     const QString fileName = extractFileName(backupFile);
 
     // 查找挂载点
-    MountInfo mountInfo = findMountPoint(backupFile);
+    const MountInfo mountInfo = findMountPoint(backupFile);
     if (mountInfo.mountPath.isEmpty()) {
         return std::unexpected(i18n("Path %1 is not in mounted filesystem", backupFile));
     }
 
+    // 检查本源文件是否存在
+    StoreManager manager = storeManager(mountInfo.storePath);
     // 解析本源文件名
     const QString sourceName = extractSourceName(fileName);
     // 提取备份名
     const QString backupName = extractBackupNameFromVirtualPath(backupFile);
 
-    // 检查本源文件是否存在
-    StoreManager storeManager;
-    storeManager.setStorePath(mountInfo.storePath);
-    if (!storeManager.sourceExists(sourceName)) {
+    if (!manager.sourceExists(sourceName)) {
         return std::unexpected(i18n("Source file %1 not found", sourceName));
     }
 
     // 检查备份是否存在（C++23 std::ranges::contains）
-    auto sourceInfo = storeManager.getSource(sourceName);
-    const bool backupExists = std::ranges::contains(sourceInfo.backups, backupName, &BackupInfo::name);
-
-    if (!backupExists) {
+    const SourceInfo sourceInfo = manager.getSource(sourceName);
+    if (!std::ranges::contains(sourceInfo.backups, backupName, &BackupInfo::name)) {
         return std::unexpected(i18n("Backup %1 not found", backupName));
     }
 
     // 从备份加载到 current
-    if (!storeManager.loadBackup(sourceName, backupName)) {
+    if (!manager.loadBackup(sourceName, backupName)) {
         return std::unexpected(i18n("Failed to load backup %1", backupName));
     }
 
-    const QString msg = i18n("Backup %1 loaded to %2", backupName, sourceName);
-
-    return Result(msg);
+    return CommandResult(i18n("Backup %1 loaded to %2", backupName, sourceName));
 }
 
-CommandHandler::Result CommandHandler::executeBackupRemove(const QString& backupFile) {
+CommandResult CommandHandler::executeBackupRemove(const QString& backupFile) {
     // 提取文件名
     const QString fileName = extractFileName(backupFile);
 
     // 查找挂载点
-    MountInfo mountInfo = findMountPoint(backupFile);
+    const MountInfo mountInfo = findMountPoint(backupFile);
     if (mountInfo.mountPath.isEmpty()) {
         return std::unexpected(i18n("Path %1 is not in mounted filesystem", backupFile));
     }
 
+    // 检查本源文件是否存在
+    StoreManager manager = storeManager(mountInfo.storePath);
     // 解析本源文件名
     const QString sourceName = extractSourceName(fileName);
     // 提取备份名
     const QString backupName = extractBackupNameFromVirtualPath(backupFile);
 
-    // 检查本源文件是否存在
-    StoreManager storeManager;
-    storeManager.setStorePath(mountInfo.storePath);
-    if (!storeManager.sourceExists(sourceName)) {
+    if (!manager.sourceExists(sourceName)) {
         return std::unexpected(i18n("Source file %1 not found", sourceName));
     }
 
     // 检查备份是否存在（C++23 std::ranges::contains）
-    auto sourceInfo = storeManager.getSource(sourceName);
-    const bool backupExists = std::ranges::contains(sourceInfo.backups, backupName, &BackupInfo::name);
-
-    if (!backupExists) {
+    const SourceInfo sourceInfo = manager.getSource(sourceName);
+    if (!std::ranges::contains(sourceInfo.backups, backupName, &BackupInfo::name)) {
         return std::unexpected(i18n("Backup %1 not found", backupName));
     }
 
     // 删除备份
-    if (!storeManager.removeBackup(sourceName, backupName)) {
+    if (!manager.removeBackup(sourceName, backupName)) {
         return std::unexpected(i18n("Failed to remove backup %1", backupName));
     }
 
-    const QString msg = i18n("Backup %1 removed from %2", backupName, sourceName);
-
-    return Result(msg);
+    return CommandResult(i18n("Backup %1 removed from %2", backupName, sourceName));
 }
 
 bool CommandHandler::isPathMounted(const QString& path) const {
-    const MountInfo info = findMountPoint(path);
-    return !info.mountPath.isEmpty();
+    return !findMountPoint(path).mountPath.isEmpty();
 }
 
-CommandHandler::MountInfo CommandHandler::findMountPoint(const QString& path) const {
+MountInfo CommandHandler::findMountPoint(const QString& path) const {
     // 检查路径中是否存在挂载点标记文件 (.clericum-mount，内容为 store 路径)
     QString checkPath = path;
     const QFileInfo info(checkPath);
@@ -240,9 +251,8 @@ CommandHandler::MountInfo CommandHandler::findMountPoint(const QString& path) co
                 critical(i18n("Failed to open mount marker file %1", file.fileName()));
                 return mountInfo;
             }
-            const QString content = file.readAll();
+            mountInfo.storePath = QString::fromUtf8(file.readAll()).trimmed();
             file.close();
-            mountInfo.storePath = content.trimmed();
         }
         if (!dir.cdUp()) {
             break;
@@ -258,13 +268,8 @@ QString CommandHandler::extractFileName(const QString& virtualPath) {
     if (path.startsWith('/')) {
         path = path.mid(1);
     }
-
-    int lastSlash = path.lastIndexOf('/');
-    if (lastSlash >= 0) {
-        path = path.mid(lastSlash + 1);
-    }
-
-    return path;
+    const int lastSlash = path.lastIndexOf('/');
+    return lastSlash >= 0 ? path.mid(lastSlash + 1) : path;
 }
 
 QString CommandHandler::extractSourceName(const QString& virtualPath) {
@@ -272,7 +277,7 @@ QString CommandHandler::extractSourceName(const QString& virtualPath) {
 
     // 检查是否是备份文件（backupname-sourcename 格式）
     // 找到最后一个 - 后的部分
-    int lastDash = fileName.lastIndexOf(separator);
+    const int lastDash = fileName.lastIndexOf(separator);
     if (lastDash > 0) {
         // 检查 - 后的部分是否是已知的本源文件名
         const QString possibleSource = fileName.mid(lastDash + separator.length());
@@ -283,7 +288,6 @@ QString CommandHandler::extractSourceName(const QString& virtualPath) {
             return possibleSource;
         }
     }
-
     return fileName;
 }
 
@@ -292,7 +296,7 @@ QString CommandHandler::extractBackupNameFromVirtualPath(const QString& virtualP
 
     // 检查是否是备份文件（backupname-sourcename 格式）
     // 找到最后一个 - 前的部分
-    int lastDash = fileName.lastIndexOf(separator);
+    const int lastDash = fileName.lastIndexOf(separator);
     if (lastDash > 0) {
         // 返回 - 前的部分作为备份名
         return fileName.left(lastDash);
@@ -319,3 +323,5 @@ bool CommandHandler::validatePath(const QString& path) {
 
     return true;
 }
+
+

@@ -11,7 +11,6 @@ find_package(KF6KIO REQUIRED)
 kcoreaddons_add_plugin(${GLOBAL_PROJECT_NAME}_${part}
     SOURCES
         fileitemaction.cpp
-        fileitemaction.h
     INSTALL_NAMESPACE kf6/kfileitemaction
 )
 
@@ -21,11 +20,6 @@ target_link_libraries(${GLOBAL_PROJECT_NAME}_${part}
         Qt6::Widgets
         KF6::I18n
         KF6::KIOWidgets
-)
-
-target_include_directories(${GLOBAL_PROJECT_NAME}_${part}
-    PRIVATE
-        ${PROJECT_SOURCE_DIR}/src/core
 )
 
 defineProjectInfo(${part})

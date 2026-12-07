@@ -30,11 +30,11 @@
                     inherit system;
                 };
                 # 用于在 postInstall 中引用源码树（Nix 求值期即可确定其 store 路径）
-                srcPath = ./.;
+                srcPath = pkgs.nix-gitignore.gitignoreSource [] ./.;
             in
             {
                 packages = rec {
-                    clericum = pkgs.stdenv.mkDerivation {
+                    clericum = pkgs.clangStdenv.mkDerivation {
                         pname = name;
                         version = version;
                         src = srcPath;
@@ -43,6 +43,7 @@
                             cmake
                             ninja
                             pkg-config
+                            clang-tools
                             qt6.wrapQtAppsHook
 
                             gnused # for bash-completor
@@ -66,6 +67,7 @@
                             "-DGLOBAL_PROJECT_NAME=${name}"
                             "-DGLOBAL_PROJECT_VERSION=${version}"
                             "-DGLOBAL_PROJECT_HOMEPAGE=${homepage}"
+                            "-DCMAKE_CXX_COMPILER_CLANG_SCAN_DEPS=${pkgs.clang-tools}/bin/clang-scan-deps"
                         ];
 
                         # 不覆盖默认 buildPhase（否则 C++ 不会被编译），
@@ -104,11 +106,12 @@
                     default = clericum;
                 };
 
-                devShells.default = pkgs.mkShell {
+                devShells.default = (pkgs.mkShell.override { stdenv = pkgs.clangStdenv; }) {
                     packages = with pkgs; [
                         cmake
                         ninja
                         pkg-config
+                        clang-tools
 
                         qt6.qtbase
                         qt6.qtdeclarative
