@@ -14,6 +14,7 @@ module;
 #include <KLocalizedString>
 
 #include <expected>
+#include <optional>
 #include <ranges>
 
 export module CommandHandler;
@@ -48,8 +49,6 @@ private:
     }
 
     static QString extractFileName(const QString& virtualPath);
-    static QString extractSourceName(const QString& virtualPath);
-    static QString extractBackupNameFromVirtualPath(const QString& virtualPath);
     static bool validatePath(const QString& path);
 };
 
@@ -134,11 +133,11 @@ CommandResult CommandHandler::executeBackup(const QString& virtualPath,
 
     // 检查本源文件是否存在
     StoreManager manager = storeManager(mountInfo.storePath);
-    // 解析本源文件名
-    const QString sourceName = extractSourceName(fileName);
-    if (!manager.sourceExists(sourceName)) {
-        return std::unexpected(i18n("Source file %1 not found", sourceName));
+    const VirtualInfo info = manager.scanVirtuals().value(fileName);
+    if (info.name().isEmpty() || info.isBackup()) {
+        return std::unexpected(i18n("Source file %1 not found", fileName));
     }
+    const QString sourceName = info.sourceName;
 
     // 检查备份名是否已存在，如果存在就先删除（C++23 std::ranges::contains）
     const SourceInfo sourceInfo = manager.getSource(sourceName);
@@ -165,16 +164,13 @@ CommandResult CommandHandler::executeBackupLoad(const QString& backupFile) {
         return std::unexpected(i18n("Path %1 is not in mounted filesystem", backupFile));
     }
 
-    // 检查本源文件是否存在
     StoreManager manager = storeManager(mountInfo.storePath);
-    // 解析本源文件名
-    const QString sourceName = extractSourceName(fileName);
-    // 提取备份名
-    const QString backupName = extractBackupNameFromVirtualPath(backupFile);
-
-    if (!manager.sourceExists(sourceName)) {
-        return std::unexpected(i18n("Source file %1 not found", sourceName));
+    const VirtualInfo info = manager.scanVirtuals().value(fileName);
+    if (info.name().isEmpty() || !info.isBackup()) {
+        return std::unexpected(i18n("Backup %1 not found", fileName));
     }
+    const QString sourceName = info.sourceName;
+    const QString backupName = info.backupName.value();
 
     // 检查备份是否存在（C++23 std::ranges::contains）
     const SourceInfo sourceInfo = manager.getSource(sourceName);
@@ -200,16 +196,13 @@ CommandResult CommandHandler::executeBackupRemove(const QString& backupFile) {
         return std::unexpected(i18n("Path %1 is not in mounted filesystem", backupFile));
     }
 
-    // 检查本源文件是否存在
     StoreManager manager = storeManager(mountInfo.storePath);
-    // 解析本源文件名
-    const QString sourceName = extractSourceName(fileName);
-    // 提取备份名
-    const QString backupName = extractBackupNameFromVirtualPath(backupFile);
-
-    if (!manager.sourceExists(sourceName)) {
-        return std::unexpected(i18n("Source file %1 not found", sourceName));
+    const VirtualInfo info = manager.scanVirtuals().value(fileName);
+    if (info.name().isEmpty() || !info.isBackup()) {
+        return std::unexpected(i18n("Backup %1 not found", fileName));
     }
+    const QString sourceName = info.sourceName;
+    const QString backupName = info.backupName.value();
 
     // 检查备份是否存在（C++23 std::ranges::contains）
     const SourceInfo sourceInfo = manager.getSource(sourceName);
@@ -270,40 +263,6 @@ QString CommandHandler::extractFileName(const QString& virtualPath) {
     }
     const int lastSlash = path.lastIndexOf('/');
     return lastSlash >= 0 ? path.mid(lastSlash + 1) : path;
-}
-
-QString CommandHandler::extractSourceName(const QString& virtualPath) {
-    const QString fileName = extractFileName(virtualPath);
-
-    // 检查是否是备份文件（backupname-sourcename 格式）
-    // 找到最后一个 - 后的部分
-    const int lastDash = fileName.lastIndexOf(separator);
-    if (lastDash > 0) {
-        // 检查 - 后的部分是否是已知的本源文件名
-        const QString possibleSource = fileName.mid(lastDash + separator.length());
-
-        // 如果去掉备份名前缀后，剩余部分可能是一个本源文件名
-        // 这需要 StoreManager 来验证，但这里做简单检查
-        if (!possibleSource.isEmpty()) {
-            return possibleSource;
-        }
-    }
-    return fileName;
-}
-
-QString CommandHandler::extractBackupNameFromVirtualPath(const QString& virtualPath) {
-    const QString fileName = extractFileName(virtualPath);
-
-    // 检查是否是备份文件（backupname-sourcename 格式）
-    // 找到最后一个 - 前的部分
-    const int lastDash = fileName.lastIndexOf(separator);
-    if (lastDash > 0) {
-        // 返回 - 前的部分作为备份名
-        return fileName.left(lastDash);
-    }
-
-    // 如果不是备份文件格式，返回空字符串
-    return QString();
 }
 
 bool CommandHandler::validatePath(const QString& path) {

@@ -12,6 +12,8 @@
 #include <QVariantList>
 #include <QWidget>
 
+#include <optional>
+
 import ClericumFuse;
 import CommandHandler;
 import StoreManager;
@@ -120,7 +122,8 @@ QList<QAction*> ClericumFileItemAction::actions(
 
         StoreManager storeManager;
         storeManager.setStorePath(mount.storePath);
-        if (storeManager.isBackupFile(fileName)) {
+        const VirtualInfo info = storeManager.scanVirtuals().value(fileName);
+        if (!info.name().isEmpty() && info.isBackup()) {
             QAction* loadBackupAction = new QAction(
                 QIcon::fromTheme("document-open"), i18n("Load backup"), parentWidget);
             connect(loadBackupAction, &QAction::triggered, this, [this, virtualPath]() {

@@ -12,6 +12,7 @@ module;
 #include <KLocalizedString>
 
 #include <algorithm>
+#include <optional>
 #include <ranges>
 
 export module StoreManager;
@@ -28,6 +29,7 @@ void critical(const QString& message) { qCritical().noquote() << message; }
 export inline constexpr QStringView separator = u" - ";
 export inline constexpr const char* STORE_METADATA_FILENAME = ".clericum-store";
 export inline constexpr const char* STORE_FILES_DIRNAME = "files";
+export inline constexpr const char* STORE_BACKUPS_DIRNAME = "backups";
 
 export struct BackupInfo {
     QString name;
@@ -42,13 +44,33 @@ export struct SourceInfo {
     QList<BackupInfo> backups;
 };
 
+export struct VirtualInfo {
+    QString storePath;
+    QString sourceName;
+    std::optional<QString> backupName;
+
+    [[nodiscard]] bool isBackup() const {
+        return backupName.has_value();
+    }
+
+    [[nodiscard]] QString name() const {
+        return isBackup() ? *backupName + separator + sourceName : sourceName;
+    }
+
+    [[nodiscard]] QString realPath() const {
+        return isBackup()
+            ? QStringList({ storePath, STORE_BACKUPS_DIRNAME, sourceName, *backupName }).join("/")
+            : QStringList({ storePath, STORE_FILES_DIRNAME, sourceName }).join("/");
+    }
+};
+
 #define filename static constexpr const char*
 
 export class StoreManager {
 public:
-    filename METADATA_FILENAME = ".clericum-store";
-    filename FILES_DIRNAME = "files";
-    filename BACKUPS_DIRNAME = "backups";
+    filename METADATA_FILENAME = STORE_METADATA_FILENAME;
+    filename FILES_DIRNAME = STORE_FILES_DIRNAME;
+    filename BACKUPS_DIRNAME = STORE_BACKUPS_DIRNAME;
 
     void setStorePath(const QString& path);
     [[nodiscard]] QString storePath() const;
@@ -57,22 +79,15 @@ public:
     [[nodiscard]] bool isValidStore() const;
 
     [[nodiscard]] SourceInfo getSource(const QString& name) const;
-    [[nodiscard]] QString getCurrentPath(const QString& name) const;
 
     bool createSource(const QString& name);
     bool createBackup(const QString& sourceName, const QString& backupName);
     bool loadBackup(const QString& sourceName, const QString& backupName);
     bool removeBackup(const QString& sourceName, const QString& backupName);
 
-    [[nodiscard]] bool sourceExists(const QString& name) const;
-    [[nodiscard]] QMap<QString, QString> getFlatFileList() const;
-
-    [[nodiscard]] bool parseVirtualName(const QString& virtualName,
-        QString& actualSourceName,
-        bool& isBackup) const;
-    [[nodiscard]] QString resolveRealPath(const QString& virtualName) const;
     [[nodiscard]] bool isBackupFile(const QString& virtualName) const;
     [[nodiscard]] QMap<QString, SourceInfo> scanSources() const;
+    [[nodiscard]] QMap<QString, VirtualInfo> scanVirtuals() const;
 
 private:
     QString m_storePath;
@@ -187,11 +202,12 @@ SourceInfo StoreManager::getSource(const QString& name) const {
     return scanSources().value(name);
 }
 
-QString StoreManager::getCurrentPath(const QString& name) const {
-    return getSource(name).currentPath;
-}
-
 bool StoreManager::createSource(const QString& name) {
+    if (name.isEmpty() || name.contains(separator) || name.contains(u'/') || name.startsWith(u'.')) {
+        critical(i18n("Invalid source name %1", name));
+        return false;
+    }
+
     const QString filesDirPath = QStringList({ m_storePath, FILES_DIRNAME }).join("/");
     const QString filePath = QStringList({ filesDirPath, name }).join("/");
     const QString backupsDirPath = QStringList({ m_storePath, BACKUPS_DIRNAME, name }).join("/");
@@ -218,6 +234,12 @@ bool StoreManager::createSource(const QString& name) {
 }
 
 bool StoreManager::createBackup(const QString& sourceName, const QString& backupName) {
+    if (backupName.isEmpty() || backupName.contains(separator)
+        || backupName.contains(u'/') || backupName.startsWith(u'.')) {
+        critical(i18n("Invalid backup name %1", backupName));
+        return false;
+    }
+
     const SourceInfo sourceInfo = getSource(sourceName);
     if (sourceInfo.currentPath.isEmpty()) {
         critical(i18n("Source %1 not found", sourceName));
@@ -280,78 +302,24 @@ bool StoreManager::loadBackup(const QString& sourceName, const QString& backupNa
     return true;
 }
 
-bool StoreManager::sourceExists(const QString& name) const {
-    return scanSources().contains(name);
-}
+QMap<QString, VirtualInfo> StoreManager::scanVirtuals() const {
+    QMap<QString, VirtualInfo> result;
 
-QMap<QString, QString> StoreManager::getFlatFileList() const {
-    QMap<QString, QString> result;
+    for (const SourceInfo& source : scanSources()) {
+        const VirtualInfo current { m_storePath, source.name, std::nullopt };
+        result.insert(current.name(), current);
 
-    for (const SourceInfo& sourceInfo : scanSources().values()) {
-        if (QFileInfo::exists(sourceInfo.currentPath)) {
-            result.insert(sourceInfo.name, sourceInfo.currentPath);
-        }
-
-        for (const BackupInfo& backup : sourceInfo.backups) {
-            result.insert(backup.name + separator + sourceInfo.name, backup.fullPath);
+        for (const BackupInfo& backup : source.backups) {
+            const VirtualInfo item { m_storePath, source.name, backup.name };
+            result.insert(item.name(), item);
         }
     }
 
     return result;
 }
 
-bool StoreManager::parseVirtualName(const QString& virtualName,
-    QString& actualSourceName,
-    bool& isBackup) const {
-    const QStringList sourceNames = scanSources().keys();
-    QString longestMatch;
-
-    for (const QString& sourceName : sourceNames) {
-        const QString prefix = QStringLiteral(" - %1").arg(sourceName);
-        if (!virtualName.endsWith(prefix)) {
-            continue;
-        }
-
-        const QString backupName = virtualName.left(virtualName.length() - prefix.length());
-        if (backupName.isEmpty() || backupName.contains(separator)) {
-            continue;
-        }
-        if (prefix.length() > longestMatch.length()) {
-            longestMatch = prefix;
-            actualSourceName = sourceName;
-            isBackup = true;
-        }
-    }
-
-    if (!longestMatch.isEmpty()) {
-        return true;
-    }
-
-    if (sourceNames.contains(virtualName)) {
-        actualSourceName = virtualName;
-        isBackup = false;
-        return true;
-    }
-
-    return false;
-}
-
-QString StoreManager::resolveRealPath(const QString& virtualName) const {
-    QString sourceName;
-    bool isBackup = false;
-
-    if (parseVirtualName(virtualName, sourceName, isBackup)) {
-        return getSource(sourceName).currentPath;
-    }
-
-    return QString();
-}
-
 bool StoreManager::isBackupFile(const QString& virtualName) const {
-    QString sourceName;
-    bool isBackup = false;
-
-    return parseVirtualName(virtualName, sourceName, isBackup) && isBackup;
+    return scanVirtuals().value(virtualName).isBackup();
 }
 
 

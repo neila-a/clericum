@@ -4,24 +4,27 @@
  */
 
 module;
-#define FUSE_USE_VERSION 30
+#define FUSE_USE_VERSION 318
 #include <fuse3/fuse.h>
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QList>
 #include <QMap>
 #include <QString>
 
 #include <KLocalizedString>
 
 #include <algorithm>
-#include <functional>
+#include <cerrno>
 #include <cstring>
+#include <functional>
+#include <optional>
 #include <ranges>
 #include <span>
-#include <utility>
 
 export module ClericumFuse;
 
@@ -61,6 +64,8 @@ public:
     static int fuseCreate(const char* path, mode_t mode, fuse_file_info* fi);
     static int fuseUnlink(const char* path);
     static int fuseRename(const char* from, const char* to, unsigned int flags);
+    static int fuseGetxattr(const char* path, const char* name, char* value, size_t size);
+    static int fuseListxattr(const char* path, char* list, size_t size);
 
 private:
     void reportError(const QString& error);
@@ -72,17 +77,17 @@ private:
     }
 
     void refreshFileList() {
-        m_fileList = storeManager().getFlatFileList();
+        m_fileList = storeManager().scanVirtuals();
     }
 
-    [[nodiscard]] inline const QMap<QString, QString>& getFileList() const {
+    [[nodiscard]] inline const QMap<QString, VirtualInfo>& getFileList() const {
         return m_fileList;
     }
 
     static ClericumFuse* s_instance;
     QString m_storePath;
     QString m_mountPath;
-    QMap<QString, QString> m_fileList;
+    QMap<QString, VirtualInfo> m_fileList;
     std::function<void(const QString&)> m_errorHandler;
 };
 
@@ -124,6 +129,8 @@ static fuse_operations clericFuseOps = {
     .open = ClericumFuse::fuseOpen,
     .read = ClericumFuse::fuseRead,
     .write = ClericumFuse::fuseWrite,
+    .getxattr = ClericumFuse::fuseGetxattr,
+    .listxattr = ClericumFuse::fuseListxattr,
     .readdir = ClericumFuse::fuseReaddir,
     .access = ClericumFuse::fuseAccess,
     .create = ClericumFuse::fuseCreate,
@@ -200,12 +207,12 @@ int ClericumFuse::fuseGetattr(const char* path, struct ::stat* stbuf, fuse_file_
         return 0;
     }
 
-    const QString realPath = s_instance->getFileList().value(pathStr);
-    if (realPath.isEmpty()) {
+    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    if (info.name().isEmpty()) {
         return -ENOENT;
     }
 
-    const QFileInfo fileInfo(realPath);
+    const QFileInfo fileInfo(info.realPath());
     if (!fileInfo.exists()) {
         return -ENOENT;
     }
@@ -229,22 +236,15 @@ int ClericumFuse::fuseUnlink(const char* path) {
         return -EACCES;
     }
 
-    const QString realPath = s_instance->getFileList().value(pathStr);
-    if (realPath.isEmpty()) {
+    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    if (info.name().isEmpty()) {
         return -ENOENT;
     }
-
-    const StoreManager manager = s_instance->storeManager();
-    if (manager.isBackupFile(pathStr)) {
+    if (info.isBackup()) {
         return -EACCES;
     }
 
-    const SourceInfo sourceInfo = manager.getSource(pathStr);
-    if (sourceInfo.name.isEmpty()) {
-        return -ENOENT;
-    }
-
-    if (!QFile(sourceInfo.currentPath).remove()) {
+    if (!QFile(info.realPath()).remove()) {
         return -EIO;
     }
 
@@ -269,8 +269,8 @@ int ClericumFuse::fuseAccess(const char* path, int mask) {
         return 0;
     }
 
-    const QString realPath = s_instance->getFileList().value(pathStr);
-    if (realPath.isEmpty() || !QFileInfo::exists(realPath)) {
+    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    if (info.name().isEmpty() || !QFileInfo::exists(info.realPath())) {
         return -ENOENT;
     }
 
@@ -316,7 +316,7 @@ int ClericumFuse::fuseOpen(const char* path, fuse_file_info* fi) {
         return 0;
     }
 
-    return s_instance->getFileList().value(pathStr).isEmpty() ? -ENOENT : 0;
+    return s_instance->getFileList().value(pathStr).name().isEmpty() ? -ENOENT : 0;
 }
 
 int ClericumFuse::fuseRead(const char* path, char* buf, size_t size,
@@ -343,12 +343,12 @@ int ClericumFuse::fuseRead(const char* path, char* buf, size_t size,
         return 0;
     }
 
-    const QString realPath = s_instance->getFileList().value(pathStr);
-    if (realPath.isEmpty()) {
+    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    if (info.name().isEmpty()) {
         return -ENOENT;
     }
 
-    QFile file(realPath);
+    QFile file(info.realPath());
     if (!file.open(QIODevice::ReadOnly) || !file.seek(offset)) {
         return -EIO;
     }
@@ -369,22 +369,23 @@ int ClericumFuse::fuseWrite(const char* path, const char* buf, size_t size,
     const QString pathStr = QString::fromUtf8(path).mid(1);
     const std::span<const char> inBuf(buf, size);
 
-    const StoreManager manager = s_instance->storeManager();
+    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    if (info.name().isEmpty()) {
+        return -ENOENT;
+    }
+
     QString realPath;
-    if (manager.isBackupFile(pathStr)) {
-        realPath = manager.resolveRealPath(pathStr);
-        if (!QFile::remove(realPath)) {
+    if (info.isBackup()) {
+        const VirtualInfo current { s_instance->storePath(), info.sourceName, std::nullopt };
+        realPath = current.realPath();
+        if (QFileInfo::exists(realPath) && !QFile::remove(realPath)) {
             return -EIO;
         }
-        if (!QFile::copy(s_instance->getFileList().value(pathStr), realPath)) {
+        if (!QFile::copy(info.realPath(), realPath)) {
             return -EIO;
         }
     } else {
-        realPath = s_instance->getFileList().value(pathStr);
-    }
-
-    if (realPath.isEmpty()) {
-        return -ENOENT;
+        realPath = info.realPath();
     }
 
     QFile file(realPath);
@@ -409,23 +410,24 @@ int ClericumFuse::fuseCreate(const char* path, mode_t mode, fuse_file_info* fi) 
     }
 
     const QString pathStr = QString::fromUtf8(path).mid(1);
-    StoreManager manager = s_instance->storeManager();
-    if (manager.isBackupFile(pathStr)) {
+    const VirtualInfo existing = s_instance->getFileList().value(pathStr);
+    if (!existing.name().isEmpty() && existing.isBackup()) {
         return -EACCES;
     }
 
-    if (!manager.sourceExists(pathStr)) {
-        const QString filesDir = QStringList({
-            s_instance->storePath(), STORE_FILES_DIRNAME }).join("/");
-        QDir dir;
-        if (!dir.exists(filesDir)) {
-            dir.mkpath(filesDir);
+    if (existing.name().isEmpty()) {
+        if (!s_instance->storeManager().createSource(pathStr)) {
+            return -EIO;
         }
-        manager.createSource(pathStr);
+        s_instance->refreshFileList();
     }
 
-    const QString realPath = manager.getCurrentPath(pathStr);
-    QFile file(realPath);
+    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    if (info.name().isEmpty()) {
+        return -EIO;
+    }
+
+    QFile file(info.realPath());
     if (!file.open(QIODevice::WriteOnly)) {
         return -EIO;
     }
@@ -450,68 +452,29 @@ int ClericumFuse::fuseRename(const char* from, const char* to, unsigned int flag
         return -EACCES;
     }
 
-    if (s_instance->getFileList().value(fromPathStr).isEmpty()) {
+    const VirtualInfo fromInfo = s_instance->getFileList().value(fromPathStr);
+    if (fromInfo.name().isEmpty()) {
         return -ENOENT;
     }
 
-    const StoreManager manager = s_instance->storeManager();
-    if (manager.isBackupFile(fromPathStr)) {
-        QString fromSourceName;
-        QString toSourceName;
-        bool isBackupFrom = false;
-        bool isBackupTo = false;
-
-        if (!manager.parseVirtualName(fromPathStr, fromSourceName, isBackupFrom)) {
-            return -ENOENT;
-        }
-        if (!manager.parseVirtualName(toPathStr, toSourceName, isBackupTo)) {
+    const VirtualInfo toInfo = s_instance->getFileList().value(toPathStr);
+    if (toInfo.name().isEmpty()) {
+        if (fromInfo.isBackup()) {
             return -EACCES;
         }
 
-        const SourceInfo fromInfo = manager.getSource(fromSourceName);
-        const SourceInfo toInfo = manager.getSource(toSourceName);
-        if (fromInfo.name.isEmpty() || toInfo.name.isEmpty()) {
-            return -ENOENT;
-        }
-
-        const QString fromBackupName = fromPathStr.left(fromPathStr.indexOf(separator));
-        QFile backupFile(QStringList({ fromInfo.backupsPath, fromBackupName }).join("/"));
-
-        if (fromSourceName == toSourceName) {
-            const QString toBackupName = toPathStr.left(toPathStr.indexOf(separator));
-            const QString toBackupPath = QStringList({ toInfo.backupsPath, toBackupName }).join("/");
-            QFile::remove(toBackupPath);
-            if (!backupFile.rename(toBackupPath)) {
-                return -EIO;
-            }
-        } else {
-            QFile::remove(toInfo.currentPath);
-            if (!backupFile.rename(toInfo.currentPath)) {
-                return -EIO;
-            }
+        const QString newCurrentPath = QStringList({
+            s_instance->storePath(), STORE_FILES_DIRNAME, toPathStr }).join("/");
+        if (!QFile::rename(fromInfo.realPath(), newCurrentPath)) {
+            return -EIO;
         }
     } else {
-        const SourceInfo sourceInfo = manager.getSource(fromPathStr);
-        if (sourceInfo.name.isEmpty()) {
-            return -ENOENT;
+        const QString targetPath = toInfo.realPath();
+        if (QFileInfo::exists(targetPath) && !QFile::remove(targetPath)) {
+            return -EIO;
         }
-
-        QFile sourceFile(sourceInfo.currentPath);
-        QString dummySourceName;
-        bool dummyIsBackup = false;
-        if (manager.parseVirtualName(toPathStr, dummySourceName, dummyIsBackup)
-            && dummyIsBackup) {
-            const SourceInfo toInfo = manager.getSource(dummySourceName);
-            QFile::remove(toInfo.currentPath);
-            if (!sourceFile.rename(toInfo.currentPath)) {
-                return -EIO;
-            }
-        } else {
-            const QString newCurrentPath = QStringList({
-                s_instance->storePath(), STORE_FILES_DIRNAME, toPathStr }).join("/");
-            if (!sourceFile.rename(newCurrentPath)) {
-                return -EIO;
-            }
+        if (!QFile::rename(fromInfo.realPath(), targetPath)) {
+            return -EIO;
         }
     }
 
@@ -519,4 +482,70 @@ int ClericumFuse::fuseRename(const char* from, const char* to, unsigned int flag
     return 0;
 }
 
+int ClericumFuse::fuseGetxattr(const char* path, const char* name,
+    char* value, size_t size) {
+    if (!s_instance) {
+        return -ENOENT;
+    }
 
+    const QString pathStr = QString::fromUtf8(path).mid(1);
+    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    if (info.name().isEmpty()) {
+        return -ENOENT;
+    }
+
+    QByteArray data;
+    if (std::strcmp(name, "user.clericum.source") == 0) {
+        data = info.sourceName.toUtf8();
+    } else if (std::strcmp(name, "user.clericum.backup") == 0) {
+        if (!info.isBackup()) {
+            return -ENODATA;
+        }
+        data = info.backupName.value().toUtf8();
+    } else {
+        return -ENODATA;
+    }
+
+    if (size == 0) {
+        return static_cast<int>(data.size());
+    }
+    if (size < static_cast<size_t>(data.size())) {
+        return -ERANGE;
+    }
+
+    std::memcpy(value, data.constData(), static_cast<size_t>(data.size()));
+    return static_cast<int>(data.size());
+}
+
+int ClericumFuse::fuseListxattr(const char* path, char* list, size_t size) {
+    if (!s_instance) {
+        return -ENOENT;
+    }
+
+    const QString pathStr = QString::fromUtf8(path).mid(1);
+    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    if (info.name().isEmpty()) {
+        return -ENOENT;
+    }
+
+    QList<QByteArray> names { "user.clericum.source" };
+    if (info.isBackup()) {
+        names.append("user.clericum.backup");
+    }
+
+    QByteArray data;
+    for (const QByteArray& xattrName : names) {
+        data.append(xattrName);
+        data.append('\0');
+    }
+
+    if (size == 0) {
+        return static_cast<int>(data.size());
+    }
+    if (size < static_cast<size_t>(data.size())) {
+        return -ERANGE;
+    }
+
+    std::memcpy(list, data.constData(), static_cast<size_t>(data.size()));
+    return static_cast<int>(data.size());
+}
