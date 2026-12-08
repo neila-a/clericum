@@ -40,11 +40,12 @@ reply_store_impl() {
       done < <(compgen -A directory -- "$cur")
       ;;
     unload)
-      # 仅补全包含 .clericum-mount 标记的挂载点目录
+      # 仅补全带 user.clericum.store xattr 的挂载点目录
+      local getfattr_cmd="getfattr"
       compopt -o nospace -o filenames
       local d
       while IFS= read -r d; do
-        [[ -f "$d/.clericum-mount" ]] && COMPREPLY+=("$d")
+        "$getfattr_cmd" -n user.clericum.store -- "$d" >/dev/null 2>&1 && COMPREPLY+=("$d")
       done < <(compgen -A directory -- "$cur")
       ;;
     create)

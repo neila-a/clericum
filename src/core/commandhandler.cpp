@@ -4,6 +4,7 @@
  */
 
 module;
+#include <QByteArray>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -223,7 +224,7 @@ bool CommandHandler::isPathMounted(const QString& path) const {
 }
 
 MountInfo CommandHandler::findMountPoint(const QString& path) const {
-    // 检查路径中是否存在挂载点标记文件 (.clericum-mount，内容为 store 路径)
+    // 检查路径中是否存在挂载点（挂载根目录的 user.clericum.store xattr）
     QString checkPath = path;
     const QFileInfo info(checkPath);
 
@@ -234,18 +235,14 @@ MountInfo CommandHandler::findMountPoint(const QString& path) const {
 
     MountInfo mountInfo;
 
-    // 逐级向上查找标记文件
+    // 逐级向上查找挂载标记
     QDir dir(checkPath);
     while (!dir.isRoot()) {
-        if (dir.exists(MOUNT_MARKER_FILE)) {
+        const std::optional<QByteArray> storePath = readXattr(dir.absolutePath(), XATTR_STORE);
+        if (storePath.has_value()) {
             mountInfo.mountPath = dir.absolutePath();
-            QFile file(dir.filePath(MOUNT_MARKER_FILE));
-            if (!file.open(QIODevice::ReadOnly)) {
-                critical(i18n("Failed to open mount marker file %1", file.fileName()));
-                return mountInfo;
-            }
-            mountInfo.storePath = QString::fromUtf8(file.readAll()).trimmed();
-            file.close();
+            mountInfo.storePath = QString::fromUtf8(*storePath).trimmed();
+            break;
         }
         if (!dir.cdUp()) {
             break;

@@ -4,6 +4,7 @@
 #include <KPluginFactory>
 
 #include <QAction>
+#include <QByteArray>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -82,7 +83,7 @@ QList<QAction*> ClericumFileItemAction::actions(
     const bool isDir = info.isDir();
     const MountInfo mount = CommandHandler().findMountPoint(path);
     const bool isStore = isDir && QDir(path).exists(STORE_METADATA_FILENAME);
-    const bool isMountPoint = isDir && QDir(path).exists(MOUNT_MARKER_FILE);
+    const bool isMountPoint = isDir && readXattr(path, XATTR_STORE).has_value();
 
     QList<QAction*> actions;
 

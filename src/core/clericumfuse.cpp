@@ -8,29 +8,56 @@ module;
 #include <fuse3/fuse.h>
 
 #include <QByteArray>
-#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
-#include <QList>
 #include <QMap>
 #include <QString>
 
 #include <KLocalizedString>
 
-#include <algorithm>
+#include <sys/xattr.h>
+
 #include <cerrno>
 #include <cstring>
 #include <functional>
 #include <optional>
-#include <ranges>
 #include <span>
 
 export module ClericumFuse;
 
 import StoreManager;
 
-export inline constexpr const char* MOUNT_MARKER_FILE = ".clericum-mount";
+export inline constexpr const char* XATTR_STORE = "user.clericum.store";
+export inline constexpr const char* XATTR_SOURCE = "user.clericum.source";
+export inline constexpr const char* XATTR_BACKUP = "user.clericum.backup";
+
+export std::optional<QByteArray> readXattr(const QString& path, const char* name) {
+    const QByteArray pathBytes = QFile::encodeName(path);
+    ssize_t size = ::getxattr(pathBytes.constData(), name, nullptr, 0);
+    if (size < 0) {
+        return std::nullopt;
+    }
+
+    QByteArray value(static_cast<qsizetype>(size), '\0');
+    size = ::getxattr(pathBytes.constData(), name, value.data(), static_cast<size_t>(size));
+    if (size < 0) {
+        return std::nullopt;
+    }
+    value.resize(static_cast<qsizetype>(size));
+    return value;
+}
+
+static int writeXattrValue(const QByteArray& data, char* buffer, size_t size) {
+    if (size == 0) {
+        return static_cast<int>(data.size());
+    }
+    if (size < static_cast<size_t>(data.size())) {
+        return -ERANGE;
+    }
+    std::memcpy(buffer, data.constData(), static_cast<size_t>(data.size()));
+    return static_cast<int>(data.size());
+}
 
 export class ClericumFuse {
 public:
@@ -196,16 +223,6 @@ int ClericumFuse::fuseGetattr(const char* path, struct ::stat* stbuf, fuse_file_
     }
 
     pathStr = pathStr.mid(1);
-    if (pathStr == MOUNT_MARKER_FILE) {
-        const QByteArray storePathData = s_instance->storePath().toUtf8();
-        stbuf->st_mode = S_IFREG | 0444;
-        stbuf->st_nlink = 1;
-        stbuf->st_size = storePathData.size();
-        stbuf->st_mtime = QDateTime::currentSecsSinceEpoch();
-        stbuf->st_atime = stbuf->st_mtime;
-        stbuf->st_ctime = stbuf->st_mtime;
-        return 0;
-    }
 
     const VirtualInfo info = s_instance->getFileList().value(pathStr);
     if (info.name().isEmpty()) {
@@ -231,10 +248,7 @@ int ClericumFuse::fuseUnlink(const char* path) {
         return -ENOENT;
     }
 
-    QString pathStr = QString::fromUtf8(path).mid(1);
-    if (pathStr == MOUNT_MARKER_FILE) {
-        return -EACCES;
-    }
+    const QString pathStr = QString::fromUtf8(path).mid(1);
 
     const VirtualInfo info = s_instance->getFileList().value(pathStr);
     if (info.name().isEmpty()) {
@@ -265,9 +279,6 @@ int ClericumFuse::fuseAccess(const char* path, int mask) {
     }
 
     pathStr = pathStr.mid(1);
-    if (pathStr == MOUNT_MARKER_FILE) {
-        return 0;
-    }
 
     const VirtualInfo info = s_instance->getFileList().value(pathStr);
     if (info.name().isEmpty() || !QFileInfo::exists(info.realPath())) {
@@ -294,7 +305,6 @@ int ClericumFuse::fuseReaddir(const char* path, void* buf, fuse_fill_dir_t fille
     const auto dirFlags = static_cast<fuse_fill_dir_flags>(0);
     filler(buf, ".", nullptr, 0, dirFlags);
     filler(buf, "..", nullptr, 0, dirFlags);
-    filler(buf, MOUNT_MARKER_FILE, nullptr, 0, dirFlags);
 
     for (const QString& virtualPath : s_instance->getFileList().keys()) {
         filler(buf, qPrintable(virtualPath), nullptr, 0, dirFlags);
@@ -304,18 +314,13 @@ int ClericumFuse::fuseReaddir(const char* path, void* buf, fuse_fill_dir_t fille
 }
 
 int ClericumFuse::fuseOpen(const char* path, fuse_file_info* fi) {
+    Q_UNUSED(fi);
+
     if (!s_instance) {
         return -ENOENT;
     }
 
     const QString pathStr = QString::fromUtf8(path).mid(1);
-    if (pathStr == MOUNT_MARKER_FILE) {
-        if ((fi->flags & O_ACCMODE) != O_RDONLY) {
-            return -EACCES;
-        }
-        return 0;
-    }
-
     return s_instance->getFileList().value(pathStr).name().isEmpty() ? -ENOENT : 0;
 }
 
@@ -329,19 +334,6 @@ int ClericumFuse::fuseRead(const char* path, char* buf, size_t size,
 
     const QString pathStr = QString::fromUtf8(path).mid(1);
     const std::span<char> outBuf(buf, size);
-
-    if (pathStr == MOUNT_MARKER_FILE) {
-        const QByteArray storePathData = s_instance->storePath().toUtf8();
-        if (offset < storePathData.size()) {
-            const qint64 avail = qMin(storePathData.size() - offset,
-                static_cast<qint64>(outBuf.size()));
-            std::ranges::copy(storePathData.constData() + offset,
-                storePathData.constData() + offset + avail,
-                outBuf.data());
-            return static_cast<int>(avail);
-        }
-        return 0;
-    }
 
     const VirtualInfo info = s_instance->getFileList().value(pathStr);
     if (info.name().isEmpty()) {
@@ -448,10 +440,6 @@ int ClericumFuse::fuseRename(const char* from, const char* to, unsigned int flag
     const QString fromPathStr = QString::fromUtf8(from).mid(1);
     const QString toPathStr = QString::fromUtf8(to).mid(1);
 
-    if (fromPathStr == MOUNT_MARKER_FILE || toPathStr == MOUNT_MARKER_FILE) {
-        return -EACCES;
-    }
-
     const VirtualInfo fromInfo = s_instance->getFileList().value(fromPathStr);
     if (fromInfo.name().isEmpty()) {
         return -ENOENT;
@@ -488,16 +476,23 @@ int ClericumFuse::fuseGetxattr(const char* path, const char* name,
         return -ENOENT;
     }
 
-    const QString pathStr = QString::fromUtf8(path).mid(1);
-    const VirtualInfo info = s_instance->getFileList().value(pathStr);
+    const QString pathStr = QString::fromUtf8(path);
+    if (pathStr == "/") {
+        if (std::strcmp(name, XATTR_STORE) != 0) {
+            return -ENODATA;
+        }
+        return writeXattrValue(s_instance->storePath().toUtf8(), value, size);
+    }
+
+    const VirtualInfo info = s_instance->getFileList().value(pathStr.mid(1));
     if (info.name().isEmpty()) {
         return -ENOENT;
     }
 
     QByteArray data;
-    if (std::strcmp(name, "user.clericum.source") == 0) {
+    if (std::strcmp(name, XATTR_SOURCE) == 0) {
         data = info.sourceName.toUtf8();
-    } else if (std::strcmp(name, "user.clericum.backup") == 0) {
+    } else if (std::strcmp(name, XATTR_BACKUP) == 0) {
         if (!info.isBackup()) {
             return -ENODATA;
         }
@@ -506,15 +501,7 @@ int ClericumFuse::fuseGetxattr(const char* path, const char* name,
         return -ENODATA;
     }
 
-    if (size == 0) {
-        return static_cast<int>(data.size());
-    }
-    if (size < static_cast<size_t>(data.size())) {
-        return -ERANGE;
-    }
-
-    std::memcpy(value, data.constData(), static_cast<size_t>(data.size()));
-    return static_cast<int>(data.size());
+    return writeXattrValue(data, value, size);
 }
 
 int ClericumFuse::fuseListxattr(const char* path, char* list, size_t size) {
@@ -522,30 +509,24 @@ int ClericumFuse::fuseListxattr(const char* path, char* list, size_t size) {
         return -ENOENT;
     }
 
-    const QString pathStr = QString::fromUtf8(path).mid(1);
-    const VirtualInfo info = s_instance->getFileList().value(pathStr);
-    if (info.name().isEmpty()) {
-        return -ENOENT;
-    }
-
-    QList<QByteArray> names { "user.clericum.source" };
-    if (info.isBackup()) {
-        names.append("user.clericum.backup");
-    }
-
+    const QString pathStr = QString::fromUtf8(path);
     QByteArray data;
-    for (const QByteArray& xattrName : names) {
-        data.append(xattrName);
+    if (pathStr == "/") {
+        data.append(XATTR_STORE);
         data.append('\0');
+    } else {
+        const VirtualInfo info = s_instance->getFileList().value(pathStr.mid(1));
+        if (info.name().isEmpty()) {
+            return -ENOENT;
+        }
+
+        data.append(XATTR_SOURCE);
+        data.append('\0');
+        if (info.isBackup()) {
+            data.append(XATTR_BACKUP);
+            data.append('\0');
+        }
     }
 
-    if (size == 0) {
-        return static_cast<int>(data.size());
-    }
-    if (size < static_cast<size_t>(data.size())) {
-        return -ERANGE;
-    }
-
-    std::memcpy(list, data.constData(), static_cast<size_t>(data.size()));
-    return static_cast<int>(data.size());
+    return writeXattrValue(data, list, size);
 }

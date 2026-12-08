@@ -84,6 +84,7 @@
                             cp ${srcPath}/src/cli/completor.bash .clericum-completion/completor.bash
                             # 把输出路径改到可写目录（与配置同目录）
                             sed -i 's|^output=.*|output="clericum_cli"|' .clericum-completion/completor.bash
+                            sed -i 's|local getfattr_cmd="getfattr"|local getfattr_cmd="${pkgs.attr}/bin/getfattr"|' .clericum-completion/completor.bash
 
                             ${pkgs.bashInteractive}/bin/bash ./bash-completor -c .clericum-completion/completor.bash
                             mkdir -p $out/share/bash-completion/completions
@@ -120,7 +121,8 @@
                         kdePackages.kio
                         kdePackages.kde-dev-scripts
                         fuse3
-                    ];
+                        attr
+                        ];
 
                     inputsFrom = [ self.packages.${system}.default ];
                 };
