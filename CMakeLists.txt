@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 4.1.2)
 
 if(NOT DEFINED GLOBAL_PROJECT_NAME)
-    set(GLOBAL_PROJECT_NAME "error_to_load")
+    set(GLOBAL_PROJECT_NAME "clericum")
 endif()
 if(NOT DEFINED GLOBAL_PROJECT_VERSION)
-    set(GLOBAL_PROJECT_VERSION "0.0.0")
+    set(GLOBAL_PROJECT_VERSION "0.1.0")
 endif()
 if(NOT DEFINED GLOBAL_PROJECT_HOMEPAGE)
     set(GLOBAL_PROJECT_HOMEPAGE "https://example.com")
